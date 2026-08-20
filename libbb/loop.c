@@ -96,6 +96,9 @@ int FAST_FUNC get_free_loop(void)
 	return loopdevno; /* can be -1 if error */
 }
 
+/* Android puts loop device nodes under /dev/block, not /dev. */
+#define LOOP_BLOCK_FORMAT "/dev/block/loop%u"
+
 static int get_next_free_loop(char *dev, int id)
 {
 	int loopdevno;
@@ -106,6 +109,17 @@ static int get_next_free_loop(char *dev, int id)
 		if (loopdevno >= 0)
 			id = loopdevno;
 		sprintf(dev, LOOP_FORMAT, id);
+		/* /dev/loop-control names a device, not a path. On Android that
+		 * device exists only as /dev/block/loopN, so opening LOOP_FORMAT
+		 * would ENOENT and every loop mount would fail. Prefer whichever
+		 * node is actually present, and leave dev at LOOP_FORMAT when
+		 * neither is, so the caller can still create it. */
+		if (access(dev, F_OK) != 0) {
+			char alt[LOOP_NAMESIZE];
+			sprintf(alt, LOOP_BLOCK_FORMAT, (unsigned)id);
+			if (access(alt, F_OK) == 0)
+				strcpy(dev, alt);
+		}
 	}
 	return loopdevno;
 }
@@ -198,6 +212,7 @@ int FAST_FUNC set_loop(char **device, const char *file, unsigned long long offse
 	char *try;
 	struct stat statbuf;
 	int i, lfd, ffd, mode, rc;
+	int minor;  /* device number to create if its node is missing */
 
 	/* Open the file.  Barf if this doesn't work.  */
 	mode = (flags & BB_LO_FLAGS_READ_ONLY) ? O_RDONLY : O_RDWR;
@@ -219,13 +234,19 @@ int FAST_FUNC set_loop(char **device, const char *file, unsigned long long offse
 	/* Find a loop device */
 	/* 0xfffff is a max possible minor number in Linux circa 2010 */
 	for (i = 0; i <= 0xfffff; i++) {
+		minor = i;
 		if (!*device) {
 			rc = get_next_free_loop(dev, i);
 			if (rc == -1)
 				break; /* no free loop devices (or other error in LOOP_CTL_GET_FREE) */
-			if (rc >= 0)
-				/* /dev/loop-control gave us the next free /dev/loopN */
-				goto open_lfd;
+			if (rc >= 0) {
+				/* /dev/loop-control gave us the next free loop device.
+				 * Use its node if one exists, else fall through so the
+				 * block below creates it with this minor rather than i. */
+				minor = rc;
+				if (access(dev, F_OK) == 0)
+					goto open_lfd;
+			}
 			/* else: sequential /dev/loopN, needs to be tested/maybe_created */
 		}
 
@@ -236,7 +257,7 @@ int FAST_FUNC set_loop(char **device, const char *file, unsigned long long offse
 			 && (!*device)
 			) {
 				/* Node doesn't exist, try to create it */
-				if (mknod(dev, S_IFBLK|0644, makedev(7, i)) == 0)
+				if (mknod(dev, S_IFBLK|0644, makedev(7, minor)) == 0)
 					goto open_lfd;
 			}
 			/* Ran out of block devices, return failure */

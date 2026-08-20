@@ -2585,7 +2585,9 @@ extern const char bb_default_login_shell[] ALIGN1;
 # define VC_5 "/dev/tty5"
 # define VC_FORMAT "/dev/tty%d"
 # define LOOP_FORMAT "/dev/loop%u"
-# define LOOP_NAMESIZE (sizeof("/dev/loop") + sizeof(int)*3 + 1)
+/* Sized for the /dev/block/loopN spelling too, which is where Android keeps
+ * loop nodes; see get_next_free_loop() in libbb/loop.c. */
+# define LOOP_NAMESIZE (sizeof("/dev/block/loop") + sizeof(int)*3 + 1)
 # define LOOP_NAME "/dev/loop"
 # define FB_0 "/dev/fb0"
 #endif
