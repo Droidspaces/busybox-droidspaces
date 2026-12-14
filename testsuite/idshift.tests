@@ -1,0 +1,141 @@
+#!/bin/sh
+# Licensed under GPLv2, see file LICENSE in this source tree.
+
+. ./testing.sh
+
+# Handing files to arbitrary owners needs root
+test "`id -u`" = 0 || { echo "SKIPPED: idshift (needs root)"; exit 0; }
+
+unset LANG LANGUAGE
+export LC_ALL=C
+umask 022
+
+B=1024000000
+
+# Owner, mode and name of everything in the tree, and of the file one of its
+# links points out to
+owners() {
+	find d out | sort | while read -r f; do stat -c "%u:%g %a %n" "$f"; done
+}
+
+xget() {
+	python3 -c 'import os, sys
+print(os.getxattr(sys.argv[1], sys.argv[2], follow_symlinks=False).hex())' "$1" "$2"
+}
+xset() {
+	python3 -c 'import os, sys
+os.setxattr(sys.argv[1], sys.argv[2], bytes.fromhex(sys.argv[3]), follow_symlinks=False)' "$1" "$2" "$3"
+}
+
+rm -rf idshift.tempdir
+mkdir idshift.tempdir && cd idshift.tempdir || exit 1
+
+mkdir -p d/sub out
+>out/victim; >d/f; >d/sub/g; >d/far
+ln d/f d/sub/hard
+ln -s ../out/victim d/link
+chown 1000:100 d/sub d/sub/g
+chown -h 33:33 d/link
+chown 100000:100000 d/far
+chmod 4755 d/f
+chmod 2755 d/sub
+
+testing "idshift up: links not followed, hard link once, setuid kept" \
+	"idshift $B d; owners" "\
+5 moved, 1 already there, 1 outside both ranges, 0 capabilities, 0 ACLs, 0 on another filesystem
+1024000000:1024000000 755 d
+1024000000:1024000000 4755 d/f
+100000:100000 644 d/far
+1024000033:1024000033 777 d/link
+1024001000:1024000100 2755 d/sub
+1024001000:1024000100 644 d/sub/g
+1024000000:1024000000 4755 d/sub/hard
+0:0 755 out
+0:0 644 out/victim
+" "" ""
+
+testing "idshift up again changes nothing" \
+	"idshift $B d; owners | md5sum" "\
+0 moved, 6 already there, 1 outside both ranges, 0 capabilities, 0 ACLs, 0 on another filesystem
+`owners | md5sum`
+" "" ""
+
+testing "idshift -r puts everything back" \
+	"idshift -r $B d; owners" "\
+5 moved, 1 already there, 1 outside both ranges, 0 capabilities, 0 ACLs, 0 on another filesystem
+0:0 755 d
+0:0 4755 d/f
+100000:100000 644 d/far
+33:33 777 d/link
+1000:100 2755 d/sub
+1000:100 644 d/sub/g
+0:0 4755 d/sub/hard
+0:0 755 out
+0:0 644 out/victim
+" "" ""
+
+testing "idshift refuses a base inside the range it moves" \
+	"idshift 1000 d 2>&1; echo \$?; stat -c %u d" "\
+idshift: number 1000 is not in 65536..4294901759 range
+1
+0
+" "" ""
+
+chown 5:7 d
+testing "idshift gives the top to the root, whoever had it" \
+	"idshift $B d >/dev/null; stat -c %u:%g d; idshift -r $B d >/dev/null; stat -c %u:%g d" "\
+1024000000:1024000000
+0:0
+" "" ""
+
+testing "idshift refuses /" \
+	"idshift $B / 2>&1; echo \$?" "\
+idshift: /: is /
+1
+" "" ""
+
+mkdir d/mnt
+mount -t tmpfs none d/mnt 2>/dev/null || SKIP=1
+test "$SKIP" || >d/mnt/x
+testing "idshift leaves a mount inside the tree alone" \
+	"idshift $B d | cut -d, -f6; stat -c %u:%g d/mnt d/mnt/x; idshift -r $B d >/dev/null" "\
+ 1 on another filesystem
+0:0
+0:0
+" "" ""
+umount d/mnt 2>/dev/null
+rmdir d/mnt
+SKIP=
+
+# cap_net_raw+ep in revision 2, and the same in revision 3 with $B as its root
+CAP2=0100000200200000000000000000000000000000
+CAP3=01000003002000000000000000000000000000000000093d
+# u::rw-, u:1000:r--, g::r--, g:100:r--, m::r--, o::---  and the same moved up
+ACL="0200000001000600ffffffff02000400e803000004000400ffffffff080004006400000010000400ffffffff20000000ffffffff"
+ACLB=0200000001000600ffffffff02000400e803093d04000400ffffffff080004006400093d10000400ffffffff20000000ffffffff
+A=system.posix_acl_access
+C=security.capability
+
+# Revision 3 is what a 4.14 or newer kernel gets; older ones keep revision 2
+case "`uname -r`" in [0-3].*|4.[0-9].*|4.1[0-3].*) CAP3=$CAP2;; esac
+
+command -v python3 >/dev/null || SKIP=1
+test "$SKIP" || { xset d/sub/g $C $CAP2 && xset d/sub/g $A $ACL; } 2>/dev/null || SKIP=1
+testing "idshift up: capability names its new root, ACL ids move" \
+	"idshift $B d | cut -d, -f4-5; xget d/sub/g $C; xget d/sub/g $A" "\
+ 1 capabilities, 1 ACLs
+$CAP3
+$ACLB
+" "" ""
+
+testing "idshift -r: capability and ACL as they were" \
+	"idshift -r $B d | cut -d, -f4-5; xget d/sub/g $C; xget d/sub/g $A" "\
+ 1 capabilities, 1 ACLs
+$CAP2
+$ACL
+" "" ""
+SKIP=
+
+cd .. || exit 1; rm -rf idshift.tempdir 2>/dev/null
+
+exit $FAILCOUNT
