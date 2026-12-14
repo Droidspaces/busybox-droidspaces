@@ -207,7 +207,8 @@ void strip_unsafe_prefix(char *str) FAST_FUNC;
 void create_or_remember_link(llist_t **link_placeholders,
 		const char *target,
 		const char *linkname,
-		int hard_link) FAST_FUNC;
+		int hard_link,
+		uid_t uid, gid_t gid) FAST_FUNC;
 void create_links_from_list(llist_t *list) FAST_FUNC;
 
 void data_align(archive_handle_t *archive_handle, unsigned boundary) FAST_FUNC;

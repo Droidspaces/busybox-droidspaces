@@ -5,11 +5,38 @@
 #include "libbb.h"
 #include "bb_archive.h"
 
+/* The owner the entry is to get, or -1 for both when owners are not restored */
+static void get_owner(archive_handle_t *archive_handle, uid_t *uid, gid_t *gid)
+{
+	file_header_t *file_header = archive_handle->file_header;
+
+	*uid = *gid = -1;
+	if (archive_handle->ah_flags & ARCHIVE_DONT_RESTORE_OWNER)
+		return;
+	*uid = file_header->uid;
+	*gid = file_header->gid;
+#if ENABLE_FEATURE_TAR_UNAME_GNAME
+	if (!(archive_handle->ah_flags & ARCHIVE_NUMERIC_OWNER)) {
+		if (file_header->tar__uname) {
+//TODO: cache last name/id pair?
+			struct passwd *pwd = getpwnam(file_header->tar__uname);
+			if (pwd) *uid = pwd->pw_uid;
+		}
+		if (file_header->tar__gname) {
+			struct group *grp = getgrnam(file_header->tar__gname);
+			if (grp) *gid = grp->gr_gid;
+		}
+	}
+#endif
+}
+
 void FAST_FUNC data_extract_all(archive_handle_t *archive_handle)
 {
 	file_header_t *file_header = archive_handle->file_header;
 	int dst_fd;
 	int res;
+	uid_t uid;
+	gid_t gid;
 	char *hard_link;
 #if ENABLE_FEATURE_TAR_LONG_OPTIONS
 	char *dst_name;
@@ -137,7 +164,7 @@ void FAST_FUNC data_extract_all(archive_handle_t *archive_handle)
 		create_or_remember_link(&archive_handle->link_placeholders,
 				hard_link,
 				dst_name,
-				1);
+				1, -1, -1);
 		/* Hardlinks have no separate mode/ownership, skip chown/chmod */
 		goto ret;
 	}
@@ -207,10 +234,11 @@ void FAST_FUNC data_extract_all(archive_handle_t *archive_handle)
 		 *
 		 * Untarring bug.tar would otherwise place evil.py in '/tmp'.
 		 */
+		get_owner(archive_handle, &uid, &gid);
 		create_or_remember_link(&archive_handle->link_placeholders,
 				file_header->link_target,
 				dst_name,
-				0);
+				0, uid, gid);
 		break;
 	case S_IFSOCK:
 	case S_IFBLK:
@@ -227,21 +255,7 @@ void FAST_FUNC data_extract_all(archive_handle_t *archive_handle)
 
 	if (!S_ISLNK(file_header->mode)) {
 		if (!(archive_handle->ah_flags & ARCHIVE_DONT_RESTORE_OWNER)) {
-			uid_t uid = file_header->uid;
-			gid_t gid = file_header->gid;
-#if ENABLE_FEATURE_TAR_UNAME_GNAME
-			if (!(archive_handle->ah_flags & ARCHIVE_NUMERIC_OWNER)) {
-				if (file_header->tar__uname) {
-//TODO: cache last name/id pair?
-					struct passwd *pwd = getpwnam(file_header->tar__uname);
-					if (pwd) uid = pwd->pw_uid;
-				}
-				if (file_header->tar__gname) {
-					struct group *grp = getgrnam(file_header->tar__gname);
-					if (grp) gid = grp->gr_gid;
-				}
-			}
-#endif
+			get_owner(archive_handle, &uid, &gid);
 			/* GNU tar 1.15.1 uses chown, not lchown */
 			chown(dst_name, uid, gid);
 		}

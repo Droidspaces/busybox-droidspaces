@@ -403,4 +403,25 @@ stat -c "%u:%g %a" new/f
 SKIP=
 cd .. || exit 1; rm -rf tar.tempdir 2>/dev/null
 
+mkdir tar.tempdir && cd tar.tempdir || exit 1
+# One link is made on the spot, the other has ".." in its target and waits
+# for the end of the archive
+optional FEATURE_TAR_CREATE
+test "`id -u`" = 0 || SKIP=1
+testing "tar Symlinks keep their owner" '\
+mkdir dir new
+ln -s a dir/near; ln -s ../a dir/far
+chown -h 1024000007:1024000008 dir/near dir/far
+tar cf - dir | tar -C new -xf - 2>&1
+for l in near far; do stat -c "%u:%g" new/dir/$l; readlink new/dir/$l; done
+' "\
+1024000007:1024000008
+a
+1024000007:1024000008
+../a
+" \
+"" ""
+SKIP=
+cd .. || exit 1; rm -rf tar.tempdir 2>/dev/null
+
 exit $FAILCOUNT

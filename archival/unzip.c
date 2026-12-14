@@ -395,7 +395,7 @@ static void unzip_extract_symlink(llist_t **symlink_placeholders,
 	create_or_remember_link(symlink_placeholders,
 			target,
 			dst_fn,
-			0);
+			0, -1, -1);
 	free(target);
 }
 #endif
