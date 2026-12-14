@@ -23,6 +23,7 @@
 //usage:       "for a container that runs in a user namespace.\n"
 //usage:       "Ids 0-65535 move, nothing is followed out of DIR.\n"
 //usage:       "DIR itself is given to the root of the side it lands on.\n"
+//usage:       "Moving up removes device nodes, overlay whiteouts aside.\n"
 //usage:     "\n	-r	Move them back down"
 
 #include <sys/xattr.h>
@@ -45,7 +46,7 @@ struct globals {
 	smallint failed;
 	dev_t dev;
 	char *buf;
-	unsigned moved, there, foreign, caps, acls, mounts;
+	unsigned moved, there, foreign, caps, acls, mounts, nodes, removed;
 } FIX_ALIASING;
 #define G (*(struct globals*)bb_common_bufsiz1)
 #define INIT_G() do { setup_common_bufsiz(); memset(&G, 0, sizeof(G)); } while (0)
@@ -156,6 +157,25 @@ static void shift_one(const char *path, const struct stat *st)
 	int ru, rg;
 	ssize_t capn = -1;
 
+	/* A container in a user namespace cannot make a device node, so one in
+	 * its tree came with it: from a tarball, which is unpacked by the
+	 * device's root, or from the root it had while it was privileged.
+	 * Moved into its range, the container's root could open it wherever
+	 * the tree is not mounted nodev, and a raw disk is the whole device.
+	 * So it goes, whoever owns it now. A 0:0 character node is an overlay
+	 * whiteout, which nothing can open and Docker's layers are full of. */
+	if (!G.back && (S_ISBLK(st->st_mode) || S_ISCHR(st->st_mode))
+	 && st->st_rdev != 0
+	) {
+		if (unlink(path) < 0)
+			failed(path, "unlink");
+		else {
+			bb_error_msg("%s: device node removed", path);
+			G.removed++;
+		}
+		return;
+	}
+
 	if (!S_ISLNK(st->st_mode)) {
 		shift_acl(path, XATTR_NAME_POSIX_ACL_ACCESS);
 		if (S_ISDIR(st->st_mode))
@@ -182,6 +202,20 @@ static void shift_one(const char *path, const struct stat *st)
 		}
 	}
 	if (lchown(path, uid, gid) < 0) {
+		/* A security module can keep even root off a device node: Baseband
+		 * Guard refuses any change to a block node it does not know. Only
+		 * moving down gets here (up removes them), where the root it lands
+		 * with is the host's own and an owner means nothing new, so it
+		 * stays as it is rather than stopping the conversion. Anything
+		 * else still does. Its ACL entries were moved above all the same,
+		 * where a node that could be moved would have them. */
+		if ((S_ISBLK(st->st_mode) || S_ISCHR(st->st_mode))
+		 && (errno == EPERM || errno == EACCES)
+		) {
+			bb_perror_msg("%s: device node left as it was", path);
+			G.nodes++;
+			return;
+		}
 		failed(path, "chown");
 		return;
 	}
@@ -273,7 +307,12 @@ int idshift_main(int argc UNUSED_PARAM, char **argv)
 		shift_top(dir, &st);
 
 	printf("%u moved, %u already there, %u outside both ranges, "
-		"%u capabilities, %u ACLs, %u on another filesystem\n",
+		"%u capabilities, %u ACLs, %u on another filesystem",
 		G.moved, G.there, G.foreign, G.caps, G.acls, G.mounts);
+	if (G.removed)
+		printf(", %u device nodes removed", G.removed);
+	if (G.nodes)
+		printf(", %u device nodes left as they were", G.nodes);
+	printf("\n");
 	return G.failed;
 }

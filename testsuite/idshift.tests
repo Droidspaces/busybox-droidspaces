@@ -136,6 +136,19 @@ $ACL
 " "" ""
 SKIP=
 
+# A node a tarball or a privileged past left behind goes on the way up,
+# whoever owns it, even one already in the range. A 0:0 character node is an
+# overlay whiteout and stays.
+mknod d/null c 1 3; mknod d/blk b 7 0; mknod d/wh c 0 0
+chown $((B+6)):$((B+6)) d/blk
+testing "idshift up removes device nodes, whiteouts aside" \
+	"idshift $B d 2>/dev/null | grep -o '[0-9]* device nodes removed'; ls d | grep -x 'null\\|blk\\|wh'; stat -c %u d/wh" "\
+2 device nodes removed
+wh
+1024000000
+" "" ""
+idshift -r $B d >/dev/null 2>&1; rm -f d/wh
+
 cd .. || exit 1; rm -rf idshift.tempdir 2>/dev/null
 
 exit $FAILCOUNT
