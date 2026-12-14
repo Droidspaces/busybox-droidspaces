@@ -455,4 +455,29 @@ tar: can't create hardlink 'portal/ESCAPED' to 'seed': Not a directory
 "" ""
 cd .. || exit 1; rm -rf tar.tempdir 2>/dev/null
 
+mkdir tar.tempdir && cd tar.tempdir || exit 1
+# The same chain on the other end of a hard link: "copy" is a hard link to
+# portal/secret, where portal is made at once and points at gate, a delayed
+# link to "..". Made in archive order, copy would be the outside file.
+optional UUDECODE FEATURE_TAR_AUTODETECT FEATURE_SEAMLESS_GZ
+testing "tar Symlink+Hardlink attack: a hardlink whose target goes through a symlink" "\
+>secret; mkdir 2tar; cd 2tar
+uudecode -o input && tar xf input 2>&1; echo \$?
+test -e copy && echo LINKED
+cd ..
+" "\
+tar: can't create hardlink 'copy' to 'portal/secret': Not a directory
+1
+" \
+"" "\
+begin-base64 644 hltarget.tar.gz
+H4sIAAAAAAACA+3TMQqAIBSA4XeUTlCakueRkJagMBu6fVJbtDQkQf+3PLc3
+/M/BpyAvU5lz7pjZdd68O2eNVG1dy+vWJfmYV8o/zVNMfvxYf62U0bn/UOA4
+f96/n+atxP/vrH3QXxurpNLncTZL6GNI9AcAAAAAAAAAAAAAAACudnO194oA
+KAAA
+====
+"
+SKIP=
+cd .. || exit 1; rm -rf tar.tempdir 2>/dev/null
+
 exit $FAILCOUNT

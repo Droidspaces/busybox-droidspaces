@@ -81,7 +81,16 @@ void FAST_FUNC create_links_from_list(llist_t *list)
 		// SYMLINK_OUTSIDE_EXTRACT_DIR/etc/passwd sort of thing.
 		// (Our delayed creation of symlinks is not defending against it,
 		// we could create SYMLINK_OUTSIDE_EXTRACT_DIR ourself!)
-		if (!all_dir_components_are_dirs(linkname)) {
+		// A hard link's file is looked up by path too, and the same chain
+		// leads that lookup out: "portal" made at once and pointing at
+		// "gate", gate a delayed link to "..", then a hard link to
+		// portal/FILE brings a file from outside into the tree, and
+		// whoever writes it there writes the outside one. tar records
+		// the path it walked to the first copy, so a real archive never
+		// has a symlink in it.
+		if (!all_dir_components_are_dirs(linkname)
+		 || (p->hard_link && !all_dir_components_are_dirs(target))
+		) {
 			errno = ENOTDIR;
 			goto err;
 		}
