@@ -234,7 +234,7 @@ static HardLinkInfo *findHardLinkInfo(HardLinkInfo *hlInfo, struct stat *statbuf
 
 /* Put an octal string into the specified buffer.
  * The number is zero padded and possibly NUL terminated.
- * Stores low-order bits only if whole value does not fit. */
+ * A value with more digits than the field is stored in GNU's base-256 form. */
 static void putOctal(char *cp, int len, off_t value)
 {
 	char tempBuffer[sizeof(off_t)*3 + 1];
@@ -242,6 +242,18 @@ static void putOctal(char *cp, int len, off_t value)
 	int width;
 
 	width = sprintf(tempBuffer, "%0*"OFF_FMT"o", len, value);
+	if (width > len) {
+		/* Keeping the low digits would hand the file to another owner:
+		 * a uid of 1024000000 used to come back as 589824.
+		 * High bit set, then the number big-endian, which is what
+		 * getOctal() and GNU tar read. No caller passes a negative value. */
+		cp[0] = 0x80;
+		while (--len) {
+			cp[len] = value;
+			value >>= 8;
+		}
+		return;
+	}
 	tempString += (width - len);
 
 	/* If string has leading zeroes, we can drop one */

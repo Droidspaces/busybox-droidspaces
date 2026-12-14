@@ -386,4 +386,21 @@ dir/c
 SKIP=
 cd .. || exit 1; rm -rf tar.tempdir 2>/dev/null
 
+mkdir tar.tempdir && cd tar.tempdir || exit 1
+# The owner a rootfs has once it is shifted into a user namespace:
+# more digits than the header's octal field holds.
+optional FEATURE_TAR_CREATE
+test "`id -u`" = 0 || SKIP=1
+testing "tar Ids too big for the octal field survive" '\
+>f; chown 1024000000:1024000005 f; chmod 4755 f
+mkdir new
+tar cf - f | tar -C new -xf - 2>&1
+stat -c "%u:%g %a" new/f
+' "\
+1024000000:1024000005 4755
+" \
+"" ""
+SKIP=
+cd .. || exit 1; rm -rf tar.tempdir 2>/dev/null
+
 exit $FAILCOUNT
