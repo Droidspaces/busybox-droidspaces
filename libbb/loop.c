@@ -99,26 +99,58 @@ int FAST_FUNC get_free_loop(void)
 /* Android puts loop device nodes under /dev/block, not /dev. */
 #define LOOP_BLOCK_FORMAT "/dev/block/loop%u"
 
+/* loopN's device number as the kernel has it, 0 when sysfs does not say. A
+ * kernel with loop.max_part gives each loop device a run of minors (loop47 is
+ * 7:376), so 7:N names another device's partition, and a node made from it
+ * fails every open with ENXIO. */
+static dev_t loop_devno(unsigned id)
+{
+	char path[sizeof("/sys/block/loop/dev") + sizeof(int)*3];
+	char buf[32];
+	unsigned maj, min;
+	ssize_t n;
+
+	sprintf(path, "/sys/block/loop%u/dev", id);
+	n = open_read_close(path, buf, sizeof(buf) - 1);
+	if (n <= 0)
+		return 0;
+	buf[n] = '\0';
+	if (sscanf(buf, "%u:%u", &maj, &min) != 2)
+		return 0;
+	return makedev(maj, min);
+}
+
 static int get_next_free_loop(char *dev, int id)
 {
 	int loopdevno;
 
 	loopdevno = get_free_loop();
 	if (loopdevno != -1) {
+		char alt[LOOP_NAMESIZE];
+		struct stat st;
+		dev_t want;
+
 		/* loopdevno is -2 (use id) or >= 0 (use id = loopdevno): */
 		if (loopdevno >= 0)
 			id = loopdevno;
 		sprintf(dev, LOOP_FORMAT, id);
 		/* /dev/loop-control names a device, not a path. On Android that
-		 * device exists only as /dev/block/loopN, so opening LOOP_FORMAT
-		 * would ENOENT and every loop mount would fail. Prefer whichever
-		 * node is actually present, and leave dev at LOOP_FORMAT when
-		 * neither is, so the caller can still create it. */
-		if (access(dev, F_OK) != 0) {
-			char alt[LOOP_NAMESIZE];
-			sprintf(alt, LOOP_BLOCK_FORMAT, (unsigned)id);
-			if (access(alt, F_OK) == 0)
-				strcpy(dev, alt);
+		 * device's node is /dev/block/loopN, and ueventd may not have made
+		 * it yet. Use the node that really is that device; a /dev/loopN
+		 * with another number (one made from 7:N on a max_part kernel, or
+		 * in that race) is taken away, so the caller makes it again with
+		 * the right one. With no node at all dev stays at LOOP_FORMAT for
+		 * the caller to create. */
+		want = loop_devno(id);
+		sprintf(alt, LOOP_BLOCK_FORMAT, (unsigned)id);
+		if (stat(alt, &st) == 0 && S_ISBLK(st.st_mode)
+		 && (!want || st.st_rdev == want)
+		) {
+			strcpy(dev, alt);
+		} else if (want && stat(dev, &st) == 0 && S_ISBLK(st.st_mode)
+		 && st.st_rdev != want
+		) {
+			unlink(dev);
 		}
 	}
 	return loopdevno;
@@ -256,8 +288,11 @@ int FAST_FUNC set_loop(char **device, const char *file, unsigned long long offse
 			 && errno == ENOENT
 			 && (!*device)
 			) {
-				/* Node doesn't exist, try to create it */
-				if (mknod(dev, S_IFBLK|0644, makedev(7, minor)) == 0)
+				/* Node doesn't exist, try to create it, with the
+				 * number the kernel gave this loop device */
+				dev_t devno = loop_devno(minor);
+				if (mknod(dev, S_IFBLK|0644,
+						devno ? devno : makedev(7, minor)) == 0)
 					goto open_lfd;
 			}
 			/* Ran out of block devices, return failure */
